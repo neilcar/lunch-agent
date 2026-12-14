@@ -9,7 +9,8 @@ import sys
 from dataclasses import asdict
 from datetime import date
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
@@ -44,8 +45,38 @@ def confirm_order(payload: dict, ask=input) -> dict:
     return {"approved": answer == "yes", "total": payload["total"]}
 
 
+def repair_thread(agent, config) -> int:
+    """Fixes a saved conversation left broken by a crash mid tool call.
+
+    The API rejects a history where the assistant asked for tools and no results followed,
+    so any unanswered tool calls get a result saying they were interrupted. A pending order
+    confirmation from a crashed run is treated as declined. Returns how many were patched.
+    """
+    state = agent.get_state(config)
+    if state.interrupts:
+        agent.invoke(Command(resume={"approved": False}), config)
+        state = agent.get_state(config)
+    messages = state.values.get("messages", []) if state.values else []
+    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+    fixed, missing = [], 0
+    for m in messages:
+        fixed.append(m)
+        if isinstance(m, AIMessage):
+            for call in m.tool_calls:
+                if call["id"] not in answered:
+                    missing += 1
+                    fixed.append(ToolMessage(
+                        content="Interrupted: this tool call never finished. Try again if still needed.",
+                        tool_call_id=call["id"], name=call["name"]))
+    if missing:
+        # The results must sit right after the call, so rewrite the whole history.
+        agent.update_state(config, {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *fixed]})
+    return missing
+
+
 def run_turn(agent, config, payload, ask=input):
     """Runs one turn, handling any order confirmation pauses. Returns the reply text."""
+    repair_thread(agent, config)
     result = agent.invoke(payload, config)
     while result.get("__interrupt__"):
         request = result["__interrupt__"][0].value

@@ -8,7 +8,10 @@ to fail loudly and hand the page text back to the agent instead of guessing.
 
 from __future__ import annotations
 
+import functools
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -39,6 +42,19 @@ class UberEatsError(RuntimeError):
     pass
 
 
+def _on_browser_thread(method):
+    """Playwright's sync API only works on the thread that started it, and the agent runs
+    tool calls in parallel threads. So every browser step is queued onto one thread."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if threading.current_thread() is self._thread:
+            return method(self, *args, **kwargs)
+        return self._executor.submit(method, self, *args, **kwargs).result()
+
+    return wrapper
+
+
 def parse_total(text: str) -> float | None:
     match = TOTAL_RE.search(text)
     return float(match.group(1).replace(",", "")) if match else None
@@ -51,6 +67,11 @@ class UberEats:
         self._pw = None
         self._ctx = None
         self._page = None
+        self._thread = None
+        self._executor = ThreadPoolExecutor(max_workers=1, initializer=self._remember_thread)
+
+    def _remember_thread(self) -> None:
+        self._thread = threading.current_thread()
 
     # -- lifecycle ---------------------------------------------------------
     @property
@@ -70,6 +91,7 @@ class UberEats:
             self._page.set_default_timeout(20_000)
         return self._page
 
+    @_on_browser_thread
     def close(self) -> None:
         if self._ctx:
             self._ctx.close()
@@ -90,16 +112,19 @@ class UberEats:
         return re.sub(r"\n{3,}", "\n\n", text)[:limit]
 
     # -- account -----------------------------------------------------------
+    @_on_browser_thread
     def is_signed_in(self) -> bool:
         self._goto(BASE + "/feed")
         body = self.page.inner_text("body")
         return not re.search(r"\b(Log in|Sign up)\b", body[:3000])
 
+    @_on_browser_thread
     def interactive_login(self) -> None:
         """Opens a visible window so you can sign in yourself."""
         self._goto(BASE + "/login-redirect/")
 
     # -- location ----------------------------------------------------------
+    @_on_browser_thread
     def set_delivery_location(self, location: str) -> str:
         """Best effort: opens the address picker and chooses the first match."""
         self._goto(BASE + "/feed")
@@ -122,14 +147,17 @@ class UberEats:
         return f"Delivery location set to {location}."
 
     # -- browsing ----------------------------------------------------------
+    @_on_browser_thread
     def search(self, query: str, limit: int = 15) -> list[dict]:
         self._goto(f"{BASE}/search?q={quote_plus(query)}")
         return self.page.evaluate(_STORE_CARDS_JS)[:limit]
 
+    @_on_browser_thread
     def nearby(self, limit: int = 20) -> list[dict]:
         self._goto(BASE + "/feed")
         return self.page.evaluate(_STORE_CARDS_JS)[:limit]
 
+    @_on_browser_thread
     def menu(self, store_url: str) -> str:
         if "/store/" not in store_url:
             raise UberEatsError("store_url must be an Uber Eats /store/ link from search results.")
@@ -137,6 +165,7 @@ class UberEats:
         return self._main_text()
 
     # -- cart ----------------------------------------------------------------
+    @_on_browser_thread
     def add_to_cart(self, store_url: str, item_name: str, quantity: int = 1) -> str:
         page = self.page
         if not page.url.startswith(store_url.split("?")[0]):
@@ -164,11 +193,13 @@ class UberEats:
             page.wait_for_timeout(1_200)
         return f"Added {quantity} x {item_name} to the cart."
 
+    @_on_browser_thread
     def checkout_summary(self) -> dict:
         self._goto(BASE + "/checkout")
         text = self._main_text(8_000)
         return {"total": parse_total(text), "text": text}
 
+    @_on_browser_thread
     def place_order(self) -> str:
         page = self.page
         if "/checkout" not in page.url:

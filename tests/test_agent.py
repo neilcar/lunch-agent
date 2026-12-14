@@ -185,3 +185,49 @@ def test_browser_crash_is_reported_to_agent_not_raised(store):
                      {"messages": [{"role": "user", "content": "I want soup"}]})
     assert reply == "Uber Eats isn't responding."
     assert "TimeoutError" in model.seen[-1][-1].content
+
+
+def test_broken_saved_thread_is_repaired(store):
+    """A crash mid tool call leaves calls without results; the next turn must still work."""
+    from langchain_core.messages import HumanMessage
+    from lunch_agent.cli import repair_thread
+
+    model = ScriptedModel(script=[AIMessage(content="Here are some soups.")])
+    agent = build_agent(Settings(), store, FakeUberEats(), model=model, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "t"}}
+    calls = [{"name": "search_restaurants", "args": {"query": q}, "id": f"c{i}"}
+             for i, q in enumerate(["soup", "ramen", "pho", "chowder"])]
+    agent.update_state(config, {"messages": [
+        HumanMessage("I want soup"), AIMessage(content="", tool_calls=calls), HumanMessage("hello?")]})
+
+    reply = run_turn(agent, config, {"messages": [{"role": "user", "content": "soup please"}]})
+    assert reply == "Here are some soups."
+    history = agent.get_state(config).values["messages"]
+    kinds = [type(m).__name__ for m in history]
+    assert kinds[:7] == ["HumanMessage", "AIMessage"] + ["ToolMessage"] * 4 + ["HumanMessage"]
+    assert repair_thread(agent, config) == 0
+
+
+def test_parallel_browser_calls_share_one_thread():
+    import threading
+    from lunch_agent.ubereats import UberEats
+
+    class Probe(UberEats):
+        threads = set()
+
+        @property
+        def page(self):
+            return None
+
+        def _goto(self, url):
+            Probe.threads.add(threading.get_ident())
+
+        def menu(self, store_url):  # undecorated override to reach _goto directly
+            return super().menu(store_url)
+
+    from concurrent.futures import ThreadPoolExecutor as Pool
+    probe = Probe(Path("/tmp/unused"))
+    probe._main_text = lambda limit=0: "menu"
+    with Pool(4) as pool:
+        list(pool.map(lambda i: probe.menu(f"https://www.ubereats.com/store/x{i}"), range(8)))
+    assert len(Probe.threads) == 1
