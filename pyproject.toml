@@ -1,7 +1,7 @@
 [project]
 name = "lunch-agent"
 version = "0.1.0"
-description = "A LangGraph agent that learns your lunch preferences and orders from Uber Eats"
+description = "A LangGraph agent that learns your lunch preferences and suggests what to order"
 requires-python = ">=3.11"
 dependencies = [
   "langchain>=1.6",
@@ -9,7 +9,6 @@ dependencies = [
   "langgraph-checkpoint-sqlite>=3.2",
   "langchain-anthropic>=1.9",
   "anthropic>=2.20",
-  "playwright>=1.50",
 ]
 
 [project.optional-dependencies]

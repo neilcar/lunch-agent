@@ -18,8 +18,8 @@ HOME_DIR = Path(os.environ.get("LUNCH_HOME", Path.home() / ".lunch-agent"))
 
 @dataclass
 class Settings:
-    # Where lunch is delivered. Zip is enough for browsing; a full street
-    # address is needed for Uber Eats to quote delivery and to check out.
+    # Where lunch is delivered. Zip is enough; a neighborhood or address
+    # can make search results more precise.
     zip_code: str = "11210"
     address: str = ""
 
@@ -27,17 +27,10 @@ class Settings:
     model: str = "claude-opus-5-5"
     effort: str = "medium"
 
-    # Ordering is off unless you turn it on. Even when on, every order
-    # pauses for you to type "yes" before Place Order is pressed.
-    ordering_enabled: bool = False
-    # Refuse to check out above this total (USD), even with a "yes".
-    max_order_total: float = 40.0
-
-    # Show the browser window instead of running it headless.
-    show_browser: bool = False
+    # Most web searches Claude may run for one reply (each costs about a cent).
+    max_searches: int = 8
 
     db_path: Path = field(default_factory=lambda: HOME_DIR / "lunch.db")
-    browser_profile_dir: Path = field(default_factory=lambda: HOME_DIR / "browser-profile")
 
     @property
     def location(self) -> str:
@@ -49,6 +42,8 @@ def _coerce(value, default):
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(default, int):
+        return int(value)
     if isinstance(default, float):
         return float(value)
     if isinstance(default, Path):
