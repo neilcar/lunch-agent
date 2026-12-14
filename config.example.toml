@@ -1,0 +1,16 @@
+# Copy to ~/.lunch-agent/config.toml. Any value can also be set with an
+# environment variable named LUNCH_<NAME>, e.g. LUNCH_ZIP_CODE=10001.
+
+zip_code = "11210"
+# Full street address. Needed for Uber Eats to quote delivery and check out.
+address = ""
+
+model = "claude-opus-5-5"
+effort = "medium"          # low | medium | high
+
+# Ordering stays off until you turn it on. Even then, every order stops and
+# waits for you to type "yes" after seeing the total.
+ordering_enabled = false
+max_order_total = 40.0
+
+show_browser = false

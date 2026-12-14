@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+browser-profile/
+.pytest_cache/
+*.egg-info/
