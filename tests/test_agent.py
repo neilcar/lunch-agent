@@ -171,3 +171,17 @@ def test_order_refused_if_total_changes_after_yes(store):
              {"messages": [{"role": "user", "content": "order"}]}, ask=answer)
     assert not browser.placed
     assert "total changed" in model.seen[-1][-1].content
+
+
+def test_browser_crash_is_reported_to_agent_not_raised(store):
+    class BrokenUberEats(FakeUberEats):
+        def search(self, query):
+            raise TimeoutError("Timeout 20000ms exceeded")
+
+    model = ScriptedModel(script=[call("search_restaurants", {"query": "soup"}, "c1"),
+                                  AIMessage(content="Uber Eats isn't responding.")])
+    agent = build_agent(Settings(), store, BrokenUberEats(), model=model, checkpointer=InMemorySaver())
+    reply = run_turn(agent, {"configurable": {"thread_id": "t"}},
+                     {"messages": [{"role": "user", "content": "I want soup"}]})
+    assert reply == "Uber Eats isn't responding."
+    assert "TimeoutError" in model.seen[-1][-1].content

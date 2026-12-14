@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sqlite3
 import sys
 from dataclasses import asdict
@@ -57,6 +58,7 @@ def run_turn(agent, config, payload, ask=input):
 
 
 def cmd_chat(settings) -> None:
+    log_path = settings.db_path.with_name("lunch.log")
     store = PreferenceStore(settings.db_path)
     browser = UberEats(settings.browser_profile_dir, headless=not settings.show_browser)
     conn = sqlite3.connect(str(settings.db_path.with_name("conversations.db")), check_same_thread=False)
@@ -72,9 +74,18 @@ def cmd_chat(settings) -> None:
 
     print(f"Lunch agent. Delivering to {settings.location}. "
           f"Ordering is {'ON' if settings.ordering_enabled else 'OFF'}. Ctrl-D to quit.\n")
-    first = "Hi, it's lunch time. Help me pick something."
+    def say(text: str) -> None:
+        try:
+            reply = run_turn(agent, config, {"messages": [{"role": "user", "content": text}]})
+            print("agent>", reply, "\n")
+        except KeyboardInterrupt:
+            print("\n(interrupted)\n")
+        except Exception as exc:  # noqa: BLE001 - keep the chat alive
+            logging.getLogger("lunch_agent").exception("Turn failed")
+            print(f"(error) {type(exc).__name__}: {exc}\nFull details: {log_path}\n")
+
+    say("Hi, it's lunch time. Help me pick something.")
     try:
-        print("agent>", run_turn(agent, config, {"messages": [{"role": "user", "content": first}]}), "\n")
         while True:
             try:
                 line = input("you> ").strip()
@@ -84,8 +95,7 @@ def cmd_chat(settings) -> None:
                 continue
             if line.lower() in {"quit", "exit"}:
                 break
-            reply = run_turn(agent, config, {"messages": [{"role": "user", "content": line}]})
-            print("agent>", reply, "\n")
+            say(line)
     finally:
         browser.close()
 
@@ -121,6 +131,12 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
 
     settings = load_settings()
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=settings.db_path.with_name("lunch.log"),
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     if args.zip_code:
         settings.zip_code = args.zip_code
     if args.address:

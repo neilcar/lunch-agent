@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import logging
+from typing import Callable, Literal
 
 from langchain_core.tools import tool
 from langgraph.types import interrupt
@@ -10,6 +11,24 @@ from langgraph.types import interrupt
 from .config import Settings
 from .prefs import PreferenceStore
 from .ubereats import UberEatsError
+
+log = logging.getLogger("lunch_agent")
+
+
+def _error_text(exc: Exception) -> str:
+    if isinstance(exc, UberEatsError):
+        return f"Error: {exc}"
+    log.error("Uber Eats browser step failed", exc_info=exc)
+    return (f"Error talking to Uber Eats: {type(exc).__name__}: {str(exc)[:500]}. "
+            "Tell the user briefly; details are in ~/.lunch-agent/lunch.log.")
+
+
+def _browse(action: Callable[[], str]) -> str:
+    """Runs a browser step. Failures go back to the agent as text instead of crashing the chat."""
+    try:
+        return action()
+    except Exception as exc:  # noqa: BLE001 - Playwright raises many types
+        return _error_text(exc)
 
 
 def build_tools(settings: Settings, store: PreferenceStore, browser) -> list:
@@ -55,20 +74,17 @@ def build_tools(settings: Settings, store: PreferenceStore, browser) -> list:
     @tool
     def nearby_restaurants() -> str:
         """List restaurants Uber Eats shows for the current delivery location."""
-        return _fmt_cards(browser.nearby())
+        return _browse(lambda: _fmt_cards(browser.nearby()))
 
     @tool
     def search_restaurants(query: str) -> str:
         """Search Uber Eats near the delivery location, e.g. 'ramen', 'salad', 'Joe's Pizza'."""
-        return _fmt_cards(browser.search(query))
+        return _browse(lambda: _fmt_cards(browser.search(query)))
 
     @tool
     def get_menu(store_url: str) -> str:
         """Read a restaurant's menu page. store_url must come from a search result."""
-        try:
-            return browser.menu(store_url)
-        except UberEatsError as exc:
-            return f"Error: {exc}"
+        return _browse(lambda: browser.menu(store_url))
 
     tools = [remember_preference, forget_preference, record_meal, rate_meal,
              nearby_restaurants, search_restaurants, get_menu]
@@ -83,15 +99,15 @@ def build_tools(settings: Settings, store: PreferenceStore, browser) -> list:
 
         Only do this after the user has picked the dish.
         """
-        try:
-            return browser.add_to_cart(store_url, item_name, quantity)
-        except UberEatsError as exc:
-            return f"Error: {exc}"
+        return _browse(lambda: browser.add_to_cart(store_url, item_name, quantity))
 
     @tool
     def review_cart() -> str:
         """Open checkout and return the cart, fees and total without ordering."""
-        summary = browser.checkout_summary()
+        try:
+            summary = browser.checkout_summary()
+        except Exception as exc:  # noqa: BLE001
+            return _error_text(exc)
         total = summary["total"]
         head = f"Total: ${total:.2f}" if total is not None else "Total: (couldn't read)"
         return f"{head}\n\n{summary['text']}"
@@ -102,7 +118,10 @@ def build_tools(settings: Settings, store: PreferenceStore, browser) -> list:
 
         Call review_cart first so you can tell the user what's in it.
         """
-        summary = browser.checkout_summary()
+        try:
+            summary = browser.checkout_summary()
+        except Exception as exc:  # noqa: BLE001
+            return _error_text(exc)
         total = summary["total"]
         if total is None:
             return "Couldn't read the total on the checkout page, so no order was placed."
@@ -119,10 +138,10 @@ def build_tools(settings: Settings, store: PreferenceStore, browser) -> list:
         if abs(float(decision.get("total", -1)) - total) > 0.005:
             return (f"The total changed to ${total:.2f} after the user approved "
                     f"${decision.get('total')}. No order was placed; ask again.")
-        try:
-            page_text = browser.place_order()
-        except UberEatsError as exc:
-            return f"Error: {exc}"
+        result = _browse(browser.place_order)
+        if result.startswith("Error"):
+            return result + "\nThe order may or may not have gone through: check the Uber Eats app."
+        page_text = result
         return f"Order placed for ${total:.2f}. Confirmation page:\n{page_text}"
 
     return tools + [add_to_cart, review_cart, place_order]
