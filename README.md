@@ -6,6 +6,9 @@ can order in the app.
 
 Built with LangGraph (`langchain.agents.create_agent`) and Claude through the Anthropic API.
 
+Want it in Teams or Microsoft 365 Copilot instead? [`copilot-studio/`](copilot-studio/README.md)
+has a no-code rebuild in Microsoft Copilot Studio.
+
 ## How it works
 
 - **Chat.** Run `lunch`. It asks a quick question or two, then suggests 3 dishes: one safe
